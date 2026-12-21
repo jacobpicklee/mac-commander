@@ -78,4 +78,11 @@ fi
 
 launchctl bootstrap "gui/$UID_" "$AGENT"
 launchctl enable "gui/$UID_/$LABEL"
+
+# Put `commanderd` on PATH for setup-link and reset-passphrase. Never replace a real file.
+CLI="$HOME/.local/bin/commanderd"
+if [ ! -e "$CLI" ] || [ -L "$CLI" ]; then
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$PREFIX/commanderd.app/Contents/MacOS/commanderd" "$CLI"
+fi
 echo "Installed $LABEL ($VERSION) from $PREFIX/commanderd.app"

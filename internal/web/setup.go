@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -109,6 +110,33 @@ func (s *Server) setupCodeValid(ctx context.Context, code string) bool {
 	return err == nil && subtle.ConstantTimeCompare(sum[:], want) == 1
 }
 
+// ErrSetupDone is SetupLink's answer once a passphrase exists.
+var ErrSetupDone = errors.New("setup is already done; run `commanderd reset-passphrase` to set a new passphrase")
+
+// SetupLink is `commanderd setup-link`: while no passphrase exists it returns the current
+// setup link, or a new one when the current code has expired (valid 15 minutes).
+func SetupLink(ctx context.Context, d app.Deps) (link string, expires time.Time, err error) {
+	has, err := hasPassphrase(ctx, d)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if has {
+		return "", time.Time{}, ErrSetupDone
+	}
+	// Reuse a code with at least 2 minutes left, so a link the daemon just logged stays good.
+	if rec, ok := readSetupRecord(ctx, d); ok && d.Now().Add(2*time.Minute).UnixMilli() < rec.Expires {
+		if b, err := os.ReadFile(setupFile(d)); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+			return strings.TrimSpace(string(b)), time.UnixMilli(rec.Expires), nil
+		}
+	}
+	link, err = newSetupCode(ctx, d)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	rec, _ := readSetupRecord(ctx, d)
+	return link, time.UnixMilli(rec.Expires), nil
+}
+
 // ResetPassphrase is `commanderd reset-passphrase`: it deletes the passphrase hash and every
 // session, then issues a new setup link (valid 15 minutes, also written to <Root>/setup-url).
 // It needs local access to the same account, which is the point.
@@ -185,7 +213,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request, _ *session)
 		return
 	}
 	if !s.setupCodeValid(ctx, strings.TrimSpace(b.Code)) {
-		writeErr(w, 403, "invalid_setup_code", "The setup code is wrong or has expired. Run `commanderd reset-passphrase` in Terminal for a new link.")
+		writeErr(w, 403, "invalid_setup_code", "The setup code is wrong or has expired. Run `commanderd setup-link` in Terminal for a new link.")
 		return
 	}
 	if !validPass(b.Passphrase) {

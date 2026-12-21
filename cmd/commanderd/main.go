@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime/debug"
 	"strings"
@@ -40,6 +41,7 @@ import (
 const usage = `usage:
   commanderd [run] [-v]                   run the daemon
   commanderd version
+  commanderd setup-link                   before the first passphrase: print and open a working setup link
   commanderd reset-passphrase             forget the dashboard passphrase; prints a new setup link
   commanderd discord import-token [--delete] [path]
                                           store the bot token (default ~/token) in the Keychain
@@ -217,6 +219,30 @@ func run(verbose bool) error {
 	return runErr
 }
 
+// cliDeps opens the real data folder for a one-shot subcommand. The daemon may be running:
+// both use the same database, and settings writes are single statements.
+func cliDeps(ctx context.Context) (app.Deps, func(), error) {
+	p, err := paths.Default()
+	if err != nil {
+		return app.Deps{}, nil, err
+	}
+	if err := p.Ensure(); err != nil {
+		return app.Deps{}, nil, err
+	}
+	cfg, _, err := config.Load(p.Config)
+	if err != nil {
+		return app.Deps{}, nil, err
+	}
+	db, err := store.Open(ctx, p.DB)
+	if err != nil {
+		return app.Deps{}, nil, err
+	}
+	b := bus.New(randomHex(8))
+	d := app.Deps{Cfg: cfg, Paths: p, DB: db, Bus: b, State: state.New(b),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now}
+	return d, func() { db.Close() }, nil
+}
+
 func subcommand(args []string) error {
 	ctx := context.Background()
 	switch args[0] {
@@ -231,33 +257,33 @@ func subcommand(args []string) error {
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
+	case "setup-link":
+		d, done, err := cliDeps(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
+		u, exp, err := web.SetupLink(ctx, d)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Open this link on this Mac to set the dashboard passphrase (valid until %s):\n%s\n", exp.Format("15:04"), u)
+		if len(args) < 2 || args[1] != "--no-open" {
+			_ = exec.Command("/usr/bin/open", u).Run()
+		}
+		return nil
 	case "reset-passphrase":
-		p, err := paths.Default()
+		d, done, err := cliDeps(ctx)
 		if err != nil {
 			return err
 		}
-		if err := p.Ensure(); err != nil {
-			return err
-		}
-		cfg, _, err := config.Load(p.Config)
-		if err != nil {
-			return err
-		}
-		db, err := store.Open(ctx, p.DB)
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		b := bus.New(randomHex(8))
-		d := app.Deps{Cfg: cfg, Paths: p, DB: db, Bus: b, State: state.New(b),
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now}
+		defer done()
 		u, err := web.ResetPassphrase(ctx, d)
 		if err != nil {
 			return err
 		}
 		fmt.Println("Passphrase cleared. Open this link on this Mac to set a new one:")
 		fmt.Println(u)
-		fmt.Println("(If the daemon is running, restart it so it picks up the new setup code.)")
 		return nil
 	case "discord":
 		if len(args) < 2 || args[1] != "import-token" {

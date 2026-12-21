@@ -11,6 +11,8 @@ if command -v tailscale >/dev/null 2>&1 && tailscale serve status 2>/dev/null | 
   tailscale serve --https="$TS_PORT" off >/dev/null 2>&1 || true
 fi
 rm -rf "$HOME/Applications/MacCommander/commanderd.app"
+CLI="$HOME/.local/bin/commanderd"
+case "$(readlink "$CLI" 2>/dev/null)" in */MacCommander/commanderd.app/*) rm -f "$CLI" ;; esac
 rmdir "$HOME/Applications/MacCommander" 2>/dev/null || true
 if [ "${1:-}" = "--purge" ]; then
   rm -rf "$HOME/Library/Application Support/MacCommander" "$HOME/Library/Logs/MacCommander"

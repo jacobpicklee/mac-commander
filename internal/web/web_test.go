@@ -1565,3 +1565,29 @@ func TestHousekeepKicksStreams(t *testing.T) {
 		t.Fatalf("auth: %+v", ev)
 	}
 }
+
+func TestSetupLink(t *testing.T) {
+	e := newEnv(t)
+	code := e.setupCode()
+	ctx := context.Background()
+	link, exp, err := SetupLink(ctx, e.d)
+	if err != nil || !strings.HasSuffix(link, "#setup="+code) || !exp.After(e.clk.now()) {
+		t.Fatalf("valid code not reused: %q %v %v", link, exp, err)
+	}
+	// with under 2 minutes left, or expired, a new code is issued and the file follows it
+	e.clk.add(14 * time.Minute)
+	link2, _, err := SetupLink(ctx, e.d)
+	if err != nil || strings.Contains(link2, code) {
+		t.Fatalf("near-expiry code reused: %q %v", link2, err)
+	}
+	if b, _ := os.ReadFile(setupFile(e.d)); strings.TrimSpace(string(b)) != link2 {
+		t.Fatalf("setup-url %q, want %q", b, link2)
+	}
+	_, code2, _ := strings.Cut(link2, "#setup=")
+	if w := e.client().req("POST", "/api/setup", map[string]string{"code": code2, "passphrase": testPass}); w.Code != 200 {
+		t.Fatalf("setup with the new link: %d %s", w.Code, w.Body)
+	}
+	if _, _, err := SetupLink(ctx, e.d); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("after setup: %v", err)
+	}
+}

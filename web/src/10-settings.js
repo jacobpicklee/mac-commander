@@ -95,7 +95,7 @@ function setupForm() {
     btn.disabled = true;
     const p = a.value; a.value = b2.value = "";
     try { const s = await post("/api/setup", { code: (code.value || S.setupCode || "").trim(), passphrase: p }); S.setupCode = null; S.session = s; if (s.csrf) S.csrf = s.csrf; location.hash = "#/setup/permissions"; startApp(); return; }
-    catch (er) { err.textContent = er.code === "invalid_setup_code" ? "That setup code is expired or wrong. Run commanderd setup-link in Terminal for a new link." : er.status === 404 ? "Setup is already done. Reload to sign in." : er.status === 422 ? cl(er.message) : errMsg(er); }
+    catch (er) { err.textContent = er.code === "invalid_setup_code" ? "That setup code is expired or wrong. Run commanderd setup-link in Terminal: it opens a new link." : er.status === 404 ? "Setup is already done. Reload to sign in." : er.status === 422 ? cl(er.message) : errMsg(er); }
     btn.disabled = false;
   };
   return f;
