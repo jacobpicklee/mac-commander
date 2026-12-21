@@ -36,7 +36,8 @@ Forgot it? Run `~/Applications/MacCommander/commanderd.app/Contents/MacOS/comman
 ## Develop
 
 ```sh
-make build test     # bin/commanderd, all package tests
+make check          # what a change must pass: formatting, vet and all tests
+make build          # bin/commanderd
 make dev            # run against ./build/dev, never your real data
 go generate ./web   # rebuild web/app.js from web/src/*.js
 ```
