@@ -309,6 +309,12 @@ func unsafeMethod(m string) bool {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ch := s.channelOf(r)
 	setSecurityHeaders(w.Header(), ch)
+	if r.Method == http.MethodPost && isSudoPath(r.URL.Path) {
+		// Any reply sent before handleSudo has read the password closes the connection, so
+		// net/http never drains the unread body through its own buffers to reuse it.
+		// handleSudo removes the header once the body is read.
+		w.Header().Set("Connection", "close")
+	}
 	// The channel is the socket the request arrived on; the Host header must then belong to
 	// that channel's allowlist, so a tailnet peer cannot pose as loopback or the reverse.
 	if ch == "" || !s.hosts[hostKey(ch, r.Host)] {
@@ -350,7 +356,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "forbidden_site", "Cross-site requests are not allowed.")
 		return
 	}
-	if unsafeMethod(r.Method) && r.ContentLength != 0 && !isJSON(r.Header.Get("Content-Type")) {
+	// JSON only, except the password endpoint, whose body is the raw password (policy.md §5.3).
+	if ct := r.Header.Get("Content-Type"); unsafeMethod(r.Method) && r.ContentLength != 0 && !isJSON(ct) &&
+		!(r.Method == http.MethodPost && isSudoPath(r.URL.Path) && isOctet(ct)) {
 		writeErr(w, 415, "unsupported_media_type", "Content-Type must be application/json.")
 		return
 	}

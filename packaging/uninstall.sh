@@ -14,9 +14,11 @@ rm -rf "$HOME/Applications/MacCommander/commanderd.app"
 rmdir "$HOME/Applications/MacCommander" 2>/dev/null || true
 if [ "${1:-}" = "--purge" ]; then
   rm -rf "$HOME/Library/Application Support/MacCommander" "$HOME/Library/Logs/MacCommander"
-  for s in discord-token dashboard claude-oauth-token anthropic-api-key; do
+  for s in discord-token dashboard claude-oauth-token anthropic-api-key signing-keychain; do
     security delete-generic-password -s "com.maccommander.$s" -a default >/dev/null 2>&1 || true
   done
+  # The signing identity (packaging/cert.sh). A new one means re-granting Full Disk Access.
+  security delete-keychain "$HOME/Library/Keychains/maccommander-signing.keychain-db" 2>/dev/null || true
   echo "Uninstalled and purged data and secrets."
 else
   echo "Uninstalled. Data kept in ~/Library/Application Support/MacCommander (run with --purge to remove)."

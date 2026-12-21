@@ -18,6 +18,8 @@ function mkTile(id, label, sparkIds, names) {
     if (chart) chart.touch();
   } };
 }
+// #/approvals/<id> (notice links): open that card on the overview.
+ROUTES.approvals = (root, ctx, r) => { location.replace("#/overview"); if (r.parts[1]) openAp(r.parts[1]); };
 ROUTES.overview = (root, ctx, r) => {
   if (r.parts[1] === "metric" && MET[r.parts[2]]) return metricView(root, ctx, r.parts[2]);
   const hl = h("h1", {}), upd = h("span", { class: "cap", id: "upd" });
@@ -58,7 +60,7 @@ ROUTES.overview = (root, ctx, r) => {
     const [rv, ru] = sp(fb(m.self.commanderd_rss));
     tiles.self.set(rv, ru, "cpu " + pc(m.self.cpu, 1) + " · claude: " + (BRAIN[S.brain.state] || BRAIN.unavailable)[1].toLowerCase());
   };
-  const paintNeeds = cardList(needsBox, a => a.status === "pending" || (a._fin && Date.now() - a._fin < 60000), true);
+  const paintNeeds = cardList(needsBox, a => a.status === "pending" || (a._fin && Date.now() - a._fin < 60000) || (a.status === "refused" && cstate(a.approval_id).open), true);
   const paintNeedsH = () => { const n = pendingList().length; setText($("#needs-h"), n ? "Needs you (" + n + ")" : "Needs you"); if (!needsBox.children.length) needsBox.replaceChildren(muted("Nothing needs you.")); needs.classList.toggle("none", !n); };
   const paintInc = () => {
     const l = [...S.incidents.values()].slice(0, 3);
@@ -163,18 +165,17 @@ ROUTES.processes = (root, ctx) => {
     const acts = h("div", { class: "row", s: { "margin-top": "8px" } });
     if (prot) acts.append(ic("shield", "s-info"), h("span", { text: "Protected: " + prot }));
     else {
-      const a = x.actions || {};
-      if (a.quit !== "refused") acts.append(h("button", { class: "btn", onclick: () => act(p, "app_quit"), disabled: !S.protReady || null, text: a.quit === "needs_approval" ? "Request quit" : "Quit" }));
-      if (a.force_quit !== "refused") acts.append(h("button", { class: "btn", disabled: !S.protReady || null, onclick: async () => { if (await ask("Force quit " + p.name + "?", "Unsaved work in this process is lost. This will be proposed to policy; it may ask for approval.", "Force quit")) act(p, "app_force_quit"); }, text: "Force quit…" }));
+      // The server previewed both with policy: show only what would run or ask.
+      const a = x.actions || {}, pp = x.proposals || {}, ok = v => v === "allowed" || v === "needs_approval" || v === "unknown";
+      if (ok(a.quit) && pp.quit) acts.append(h("button", { class: "btn", onclick: () => act(p, pp.quit, false), disabled: !S.protReady || null, text: a.quit === "needs_approval" ? "Request quit" : "Quit" }));
+      if (ok(a.force_quit) && pp.force_quit) acts.append(h("button", { class: "btn", disabled: !S.protReady || null, onclick: async () => { if (await ask("Force quit " + p.name + "?", "Unsaved work in this process is lost." + (a.force_quit === "needs_approval" ? " It goes to an approval card." : ""), "Force quit")) act(p, pp.force_quit, true); }, text: "Force quit…" }));
+      if (!acts.children.length) acts.append(muted(a.quit === "unavailable" ? "Actions are not running." : "Policy doesn't allow quitting this process."));
     }
     return h("div", {}, kv, acts);
   }
-  async function act(p, tool) {
-    try {
-      const r = await post("/api/actions", { tool, params: { pid: p.pid, start: p.start, name: p.name }, reason: "from Processes" });
-      if (r.status === "pending_approval" && r.approval) { setApproval(r.approval); toast("Approval needed: " + r.approval.title, { action: { label: "View", href: "#/overview" } }); }
-      else toast(tool === "app_quit" ? "Quit requested for " + p.name : "Done");
-    } catch (e) { toast(e.status === 404 ? "That process has already exited." : e.code === "protected" ? "Protected: refused by policy." : errMsg(e), { level: "warn" }); }
+  async function act(p, it, confirmed) {
+    try { actionResult(await post("/api/actions", { name: it.name, params: it.params, reason: "From the Processes page", confirmed }), it.name === "app_quit" ? "Quit " + p.name : "Done"); }
+    catch (e) { actionErr(e); }
   }
   function fetchRows() {
     return get("/api/processes?sort=" + st.key + "&limit=" + limit).then(d => { data = d.rows || []; setText(live, "● live 5 s"); msg.replaceChildren(); paint(); }).catch(e => { msg.replaceChildren(errState(e.status === 503 ? Object.assign(e, { message: "Process sampling is unavailable" }) : e, fetchRows)); });

@@ -60,7 +60,6 @@ func (s *Server) routes() {
 	s.route("GET /api/brain", lvlSession, s.handleBrain)
 	s.route("GET /api/discord", lvlSession, s.handleDiscord)
 	s.route("GET /api/activity", lvlSession, s.handleActivity)
-	s.route("GET /api/approvals", lvlSession, s.handleEmptyList)
 	s.route("GET /api/incidents", lvlSession, s.handleEmptyList)
 
 	// chat, brain, mode
@@ -78,6 +77,9 @@ func (s *Server) routes() {
 	s.route("GET /api/stream", lvlSession, s.handleStream)
 	s.route("POST /api/stream/hint", lvlSession, s.handleHint)
 	s.route("POST /api/stream/visibility", lvlSession, s.handleHint) // alias of /hint
+
+	// M4: approvals, actions, undo, rules, protected (actions.go, sudo.go)
+	s.actionRoutes()
 }
 
 // ---- snapshot ----
@@ -112,23 +114,41 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request, _ *sessi
 		act = []activityItem{}
 	}
 	mode := st.Mode()
+	var approvals any = []any{}
+	nApr := 0
+	if s.d.Actions != nil {
+		if l, _, err := s.d.Actions.Approvals(r.Context(), app.ApprovalFilter{Status: "pending", Limit: 50}); err != nil {
+			s.log.Warn("web: snapshot approvals", "err", err)
+		} else if l != nil {
+			approvals, nApr = l, len(l)
+		}
+	}
+	protReady := s.d.Protected != nil && s.d.Protected.Ready()
+	var sudo *app.SudoStatus
+	if s.d.Actions != nil {
+		v := s.d.Actions.SudoStatus()
+		sudo = &v
+	}
 	out := struct {
-		ServerTime     string         `json:"server_time"`
-		LastEventID    uint64         `json:"last_event_id"`
-		Mode           string         `json:"mode"`
-		ModeInfo       state.Mode     `json:"mode_info"`
-		Brain          state.Brain    `json:"brain"`
-		Headline       state.Headline `json:"headline"`
-		Metrics        *state.Metrics `json:"metrics"`
-		Approvals      []any          `json:"approvals"`
-		Incidents      []any          `json:"incidents"`
-		Activity       []activityItem `json:"activity"`
-		Top            []topProc      `json:"top"`
-		Counts         map[string]int `json:"counts"`
-		ProtectedReady bool           `json:"protected_ready"`
-		Banner         *string        `json:"banner"`
+		ServerTime     string          `json:"server_time"`
+		LastEventID    uint64          `json:"last_event_id"`
+		Mode           string          `json:"mode"`
+		ModeInfo       state.Mode      `json:"mode_info"`
+		Brain          state.Brain     `json:"brain"`
+		Headline       state.Headline  `json:"headline"`
+		Metrics        *state.Metrics  `json:"metrics"`
+		Approvals      any             `json:"approvals"`
+		Incidents      []any           `json:"incidents"`
+		Activity       []activityItem  `json:"activity"`
+		Top            []topProc       `json:"top"`
+		Counts         map[string]int  `json:"counts"`
+		ProtectedReady bool            `json:"protected_ready"`
+		Banner         *string         `json:"banner"`
+		Sudo           *app.SudoStatus `json:"sudo"`
+		Policy         map[string]any  `json:"policy"`
 	}{s.d.Now().Format(time.RFC3339), s.d.Bus.LastID(), mode.Mode, mode, st.Brain(), head, m,
-		[]any{}, []any{}, act, top, map[string]int{"approvals": 0, "incidents": 0}, false, nil}
+		approvals, []any{}, act, top, map[string]int{"approvals": nApr, "incidents": 0}, protReady, nil,
+		sudo, map[string]any{"local_only_loopback": s.d.Cfg.Policy.LocalOnlyLoopback}}
 	writeJSON(w, 200, out)
 }
 

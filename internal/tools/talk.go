@@ -9,7 +9,7 @@ import (
 
 func (r *Registry) notifyUser() *Tool {
 	return &Tool{
-		Name: "notify_user", Title: "Notify the owner", Tier: "T0",
+		Name: "notify_user", Title: "Notify the owner", Tier: "T0", Writes: true,
 		Description: "Send the owner a short message on the dashboard and, by severity, Discord. Use for something they should know now that is not a question or approval. Rate-limited; critical needs an open critical incident.",
 		Schema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["text"],"properties":{
   "text":{"type":"string","minLength":1,"maxLength":500},
@@ -54,32 +54,6 @@ func (r *Registry) notifyUser() *Tool {
 				"source": "claude", "run_id": cc.RunID, "incident_id": nilIfEmpty(argString(a, "incident_id"))})
 			return &Result{Data: M{"delivered": []any{"dashboard"}, "held": false, "downgraded": downgraded, "notification_id": id},
 				Summary: "notified the owner (" + level + ")"}, nil
-		},
-	}
-}
-
-func (r *Registry) approvalStatus() *Tool {
-	return &Tool{
-		Name: "approval_status", Title: "Approval status", Tier: "T0",
-		Description: "State of an approval: pending, approved, denied, expired, running, done, failed, with per-item results. Use to check an older approval; new outcomes are delivered to you automatically, so do not poll.",
-		Schema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["approval_id"],"properties":{
-  "approval_id":{"type":"string","pattern":"^apr_[0-9A-HJKMNP-TV-Z]{26}$"}}}`),
-		Run: func(ctx context.Context, cc *RunState, a M) (*Result, error) {
-			return nil, NotYet("Approval status")
-		},
-	}
-}
-
-func (r *Registry) protectedCheck() *Tool {
-	return &Tool{
-		Name: "protected_check", Title: "Protected check", Tier: "T0",
-		Description: "Says whether a process, app, file path, launchd label or Homebrew package is protected, and why. Call before proposing to quit, clean, disable or uninstall something you aren't sure about.",
-		Schema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["targets"],"properties":{
-  "targets":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"object","additionalProperties":false,"required":["kind","value"],"properties":{
-    "kind":{"enum":["pid","bundle_id","path","label","brew_package"]},
-    "value":{"type":"string","minLength":1,"maxLength":1024}}}}}}`),
-		Run: func(ctx context.Context, cc *RunState, a M) (*Result, error) {
-			return nil, NotYet("The protected-set check")
 		},
 	}
 }

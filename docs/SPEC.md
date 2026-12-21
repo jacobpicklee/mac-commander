@@ -9,7 +9,7 @@
 
 - **`commanderd`** is a small Go daemon that is always running. It collects metrics and inventory with near-zero overhead, detects problems, enforces a safety policy and runs approved actions.
 - **Claude is the brain, started only when needed.** It runs through the **Claude Code CLI in headless mode** (`claude -p`), signed in with your Max plan. Claude reaches the Mac **only through tools that `commanderd` exposes on a local MCP server**. Claude Code's built-in Bash/Edit/Write tools are off.
-- **`Commander.app`** is a tiny Swift helper that gives Commander eyes and hands: the accessibility tree, clicking buttons in dialogs, typing, screenshots, quitting and launching apps, and a watcher that sees new dialogs appear.
+- **`Commander.app`**, a Swift helper for eyes and hands (the accessibility tree, clicking buttons in dialogs, typing, screenshots, a dialog watcher), is **shelved** (U37). The admin prompts that matter most are SecurityAgent dialogs, which no helper may answer. Quitting apps and moving files to the Trash moved into `commanderd` itself.
 - **You watch and talk** through a minimalist dashboard (served by the daemon, local or over your Tailnet) and a **Discord bot** (alerts, chat, approve or deny with one tap).
 - **Every action has a risk tier, is logged, and above "safe" needs your approval.** An approved action is carried out by the daemon itself, with exactly the parameters you approved. It is never handed back to the model to run.
 - **Memory budget:** about **45 MB total at idle** and **under 0.5% CPU**. The Claude process takes hundreds of MB, but it exists only while Claude is working.
@@ -107,14 +107,14 @@ Target machine, as inspected on 2026-12-21:
 
 | Component | Language | Lifetime | Responsibilities |
 |---|---|---|---|
-| `commanderd` | Go, wrapped in its own signed bundle `commanderd.app` so it can hold Full Disk Access | Always on (its own LaunchAgent, `KeepAlive`) | Collectors, storage, detectors, incidents, policy, executor, audit, HTTP/SSE dashboard, Discord client, MCP tool server, Brain manager |
-| `Commander.app` | Swift (AppKit, no windows) | Always on in the GUI session (its own LaunchAgent, `KeepAlive`). Neither process starts the other (helper.md §1.5) | Accessibility (read the tree, press, type, key combos), screenshots, app lifecycle (`NSRunningApplication`), dialog watcher (AX observers), moving files to the Trash, Automation of System Events, optional menu-bar status and kill switch. **Holds the grants for controlling other apps and for Screen Recording** (§10.2). |
+| `commanderd` | Go, wrapped in its own signed bundle `commanderd.app` so it can hold Full Disk Access | Always on (its own LaunchAgent, `KeepAlive`) | Collectors, storage, detectors, incidents, policy, executor, audit, HTTP/SSE dashboard, Discord client, MCP tool server, Brain manager. With the helper shelved it also quits apps (`NSRunningApplication` through cgo) and moves files to the Trash (`NSFileManager trashItemAtURL`) |
+| `Commander.app` *(shelved, U37)* | Swift (AppKit, no windows) | Not built in v1. When it returns: always on in the GUI session (its own LaunchAgent, `KeepAlive`). Neither process starts the other (helper.md §1.5) | Accessibility (read the tree, press, type, key combos), screenshots, app lifecycle (`NSRunningApplication`), dialog watcher (AX observers), moving files to the Trash, Automation of System Events, optional menu-bar status and kill switch. **Holds the grants for controlling other apps and for Screen Recording** (§10.2). |
 | `claude` (Claude Code CLI) | Anthropic's binary, unmodified | **Started on demand**, reaped after idle | Reasoning and conversation. Uses only `mcp__commander__*` tools. |
 | Dashboard | HTML + CSS + vanilla JS | Static assets embedded in `commanderd` | UI only. No server-side rendering and no framework. |
 
 ### 4.2 Why Go + Swift
 - **Go** for the daemon: a single static binary, about 10–20 MB at idle, and a small hand-rolled Discord gateway client (`coder/websocket`) like compAIny's, mature libraries for MCP (official Go SDK), the Anthropic API (official Go SDK), SQLite and SSE. Setting `GOMEMLIMIT` and `GOGC` gives a hard ceiling on memory.
-- **Swift** for the helper: first-class access to the Accessibility, ScreenCaptureKit, NSWorkspace and IOKit APIs without cgo bridges. It must be an `.app` bundle with a stable code signature anyway, because TCC grants attach to that identity.
+- **Swift** for the helper (shelved, U37): first-class access to the Accessibility, ScreenCaptureKit, NSWorkspace and IOKit APIs without cgo bridges. It must be an `.app` bundle with a stable code signature anyway, because TCC grants attach to that identity.
 - Rust would shave a few MB more, but it slows iteration. Go fits within the budget.
 
 ### 4.3 Alternatives considered
@@ -273,7 +273,7 @@ Tiers are defined in §7.1. Every tool returns compact JSON with truncation curs
 | Disk free per volume, I/O throughput | `statfs`, IOKit block storage statistics | 15 s / 60 s |
 | Network throughput per interface | `sysctl` `NET_RT_IFLIST2` 64-bit counters (the `getifaddrs` ones are 32-bit and wrap at 4 GiB) | 2 s / 15 s |
 | GPU utilization | IOKit accelerator `PerformanceStatistics` | 5 s / 60 s (P1) |
-| Thermal state | `ProcessInfo.thermalState` (helper) | On change |
+| Thermal state | `ProcessInfo.thermalState` (commanderd, cgo) | On change |
 | Uptime, sleep/wake, **sleep-blocking assertions** | `sysctl kern.boottime`, `pmset -g assertions` (infrequent) | 5 min |
 | Commander's own footprint and CPU | self | 30 s |
 
@@ -290,7 +290,7 @@ Tiers are defined in §7.1. Every tool returns compact JSON with truncation curs
 | **Security settings**: SIP, FileVault, Gatekeeper, firewall, automatic updates | `csrutil status`, `fdesetup status`, `spctl --status`, `socketfilterfw --getglobalstate` | Daily, with alerts on regressions |
 | **Installed apps**: version, bundle ID, signing team, size, **last used** | Spotlight (`kMDItemContentType`, `kMDItemLastUsedDate`), Info.plist, `codesign -dv` | Daily |
 | Homebrew formulae and casks, outdated packages | `brew list --versions`, `brew outdated` | Daily |
-| Running apps and processes | NSWorkspace (helper), libproc | Live |
+| Running apps and processes | NSWorkspace (commanderd, cgo), libproc | Live |
 | **Startup items**: user and system LaunchAgents and LaunchDaemons, login items, background items | plist folders (watched with FSEvents), `launchctl print`, System Events login items. Root plists can be unreadable (mode 0700), so read them with `launchctl print system/<label>`. The full Background Task Management view (`sfltool dumpbtm`) needs sudo (§7.4), so it runs only when you ask | FSEvents + hourly |
 | System extensions, kernel extensions | `systemextensionsctl list`, `kmutil showloaded` | Daily |
 | Network: interfaces, DNS, VPN, **listening ports** | `getifaddrs`, `scutil --dns`, `lsof -nP -iTCP -sTCP:LISTEN` | 5 min |
@@ -391,7 +391,7 @@ An app is a candidate to close when **all** of these hold:
 - **UI-01 [P0]** Screenshots use ScreenCaptureKit. Images are **downscaled** (default 1280 px on the long edge) before they go to Claude.
 - **UI-02 [P0]** Before typing, check whether secure input is on, and refuse to type if it is.
 - **UI-03 [P1]** Dialog rules match on app bundle ID + title/text regex + set of buttons, and specify an action (press a named button) and a mode (`auto` or `ask`).
-- **UI-04 [P1]** Tasks you request ("open Settings and change X") run as a loop: read the accessibility tree, act, check again, with screenshots only when the tree isn't enough. The helper refuses to act in the Privacy & Security, Login Items & Extensions and protection-override panes, so it can never grant itself access.
+- **UI-04 [P1, shelved with M5]** Tasks you request ("open Settings and change X") run as a loop: read the accessibility tree, act, check again, with screenshots only when the tree isn't enough. The helper refuses to act in the Privacy & Security, Login Items & Extensions and protection-override panes, so it can never grant itself access.
 
 ### 6.7 Protected set: your T3 projects and what they depend on
 
@@ -733,11 +733,11 @@ mac-commander/
 | **M2** | **Talk** | Brain manager (CLI), MCP server with T0 tools, Chat + Activity panels, Stop, usage display | You can ask "why is my disk full?" and get a grounded answer whose tool calls you can watch |
 | **M3** | **Discord** | Bot, owner filter, notifications, threads, chat, the basic slash commands, quiet hours | An alert reaches your phone, and you can chat in `#mac-commander` |
 | **M4** | **Act safely** | Policy engine, tiers, modes, approvals (dashboard + Discord), executor + journal + undo, audit, protected list; quit, kill, storage cleaning, Trash, disabling startup items | Approve a cleanup from Discord, see the bytes reclaimed, Undo where possible; the policy tests pass |
-| **M5** | **Eyes & hands** | `Commander.app`: screenshots, accessibility tree, press, type, dialog watcher, dialog rules, mirrored buttons in Discord | Answer a real app dialog from Discord; secure input and SecurityAgent are correctly refused |
+| **M5** | **Eyes & hands** *(shelved, U37)* | `Commander.app`: screenshots, accessibility tree, press, type, dialog watcher, dialog rules, mirrored buttons in Discord | Answer a real app dialog from Discord; secure input and SecurityAgent are correctly refused |
 | **M6** | **Autonomy** | Full detector set, playbooks, verification, rules ("Always allow"), Autopilot, idle-app hygiene, new-startup-item alerts, daily digest, machine notebook | One week in Assist mode with no false-positive storms |
 | **M7** | **Hardening** | API backend, prompt-injection red team, 24-hour soak, signed install/uninstall, config backup and restore | All NFRs met; red-team suite passes |
 
-**v1 = M0–M6.**
+**v1 = M0–M4 and M6.** M5 is shelved (U37): without the ability to answer admin prompts, the helper adds little over what `commanderd` does itself.
 
 ---
 
@@ -759,6 +759,7 @@ mac-commander/
 | D12 | Does Pause block chat? | **Decided:** yes. Pause stops every new Claude run |
 | D13 | Dashboard session lifetimes | 24 h idle / 14 days absolute on loopback; 8 h / 7 days over Tailscale |
 | D14 | Leftovers found today (Sims 4 packs, Steam library, old caches, NordVPN and EA helpers) | Your call per item. Commander proposes them in its first storage and startup-item reviews |
+| D15 | The Swift helper (M5) | **Decided:** shelved (U37). App quit and Trash moves live in `commanderd` |
 
 ---
 
@@ -770,7 +771,7 @@ mac-commander/
 | [spec/tools.md](spec/tools.md) | Every MCP tool with JSON schemas, tiers, preconditions and undo; batching; worked examples |
 | [spec/policy.md](spec/policy.md) | Decision algorithm, approvals, the sudo flow, rules, undo, audit, the prompt-injection corpus |
 | [spec/observe.md](spec/observe.md) | Collectors, inventory, the orphan detector, detectors and playbooks, storage, the protected-set algorithm |
-| [spec/helper.md](spec/helper.md) | Commander.app, its JSON-RPC protocol, the dialog watcher, TCC on macOS 27.3, packaging, signing, install |
+| [spec/helper.md](spec/helper.md) | *(Shelved, U37)* Commander.app, its JSON-RPC protocol, the dialog watcher, TCC on macOS 27.3, packaging, signing, install |
 | [spec/discord.md](spec/discord.md) | Gateway client, channel bootstrap, routing, cards, slash commands, throttling |
 | [spec/dashboard.md](spec/dashboard.md) | Design system, pages, flows, HTTP API, SSE, auth |
 | [spec/data.md](spec/data.md) | SQLite schema, config schema, files and Keychain items, id formats |

@@ -185,7 +185,7 @@ func TestSlashPauseResumeNeedsConfirm(t *testing.T) {
 		b.handleInteraction(ctx, p)
 	}
 	all := callbacks(w)
-	if !strings.Contains(all[len(all)-2].Data.Content, "older version") || !strings.Contains(all[len(all)-1].Data.Content, "isn't available yet") {
+	if !strings.Contains(all[len(all)-2].Data.Content, "older version") || !strings.Contains(all[len(all)-1].Data.Content, "available yet") {
 		t.Errorf("tail = %q / %q", all[len(all)-2].Data.Content, all[len(all)-1].Data.Content)
 	}
 }
@@ -219,7 +219,7 @@ func TestSlashStopNewAndNotYet(t *testing.T) {
 	}
 	cbs = callbacks(w)
 	for _, c := range cbs[len(cbs)-4:] {
-		if !strings.Contains(c.Data.Content, "isn't available yet") {
+		if !strings.Contains(c.Data.Content, "available yet") {
 			t.Errorf("reply = %q", c.Data.Content)
 		}
 	}

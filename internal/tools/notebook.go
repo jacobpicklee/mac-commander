@@ -104,7 +104,7 @@ func (r *Registry) memoryRead() *Tool {
 
 func (r *Registry) memoryWrite() *Tool {
 	return &Tool{
-		Name: "memory_write", Title: "Write the notebook", Tier: "T0",
+		Name: "memory_write", Title: "Write the notebook", Tier: "T0", Writes: true,
 		Description: "Add, update or remove a notebook entry that you wrote. No approval needed; the entry is marked unreviewed until the owner looks at it. Use for stable facts or preferences the owner stated. Never for secrets or for rules about what is allowed.",
 		Schema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["op"],"properties":{
   "op":{"enum":["add","update","remove"]},

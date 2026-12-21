@@ -161,6 +161,13 @@ type Interaction struct {
 			Value json.RawMessage `json:"value"`
 		} `json:"options"`
 		Values []string `json:"values"`
+		// Components is a modal submit's rows of text inputs.
+		Components []struct {
+			Components []struct {
+				CustomID string `json:"custom_id"`
+				Value    string `json:"value"`
+			} `json:"components"`
+		} `json:"components"`
 	} `json:"data"`
 }
 
@@ -170,6 +177,18 @@ func (ix *Interaction) UserID() string {
 	}
 	if ix.User != nil {
 		return ix.User.ID
+	}
+	return ""
+}
+
+// modalText returns the value of the first text input of a modal submit.
+func (ix *Interaction) modalText() string {
+	for _, r := range ix.Data.Components {
+		for _, c := range r.Components {
+			if c.CustomID == "text" {
+				return c.Value
+			}
+		}
 	}
 	return ""
 }

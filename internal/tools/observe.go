@@ -14,11 +14,13 @@ import (
 
 // builtins lists the M2 tools (T0 only).
 func builtins(r *Registry) []*Tool {
-	return []*Tool{
+	ts := []*Tool{
 		r.systemSnapshot(), r.metricsHistory(), r.processesTop(), r.processInspect(),
 		r.inventoryGet(), r.storageOverview(), r.storageReclaimable(), r.networkStatus(),
 		r.memoryRead(), r.memoryWrite(), r.notifyUser(), r.approvalStatus(), r.protectedCheck(),
+		r.approvalCancel(), r.ruleProposeTool(),
 	}
+	return append(ts, r.actTools()...)
 }
 
 // ---- system_snapshot -------------------------------------------------------------

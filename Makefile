@@ -3,7 +3,7 @@ VERSION ?= 0.1.0-dev
 LDFLAGS := -s -w -X maccommander/internal/app.Version=$(VERSION)
 BIN := bin
 
-.PHONY: all build test vet fmt dev clean install uninstall purge
+.PHONY: all build test vet fmt dev clean cert install uninstall purge
 
 all: build
 
@@ -30,7 +30,11 @@ clean:
 
 # Install as a LaunchAgent (~/Applications/MacCommander, no admin rights). Set
 # MC_DISCORD_ENABLE=1 to let the installed daemon connect the Discord bot.
-install: build
+# A stable self-signed code-signing identity (D10), so macOS keeps grants across rebuilds.
+cert:
+	@packaging/cert.sh
+
+install: build cert
 	sh packaging/install.sh $(BIN)/commanderd $(VERSION)
 
 uninstall:

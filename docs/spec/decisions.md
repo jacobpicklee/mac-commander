@@ -49,3 +49,35 @@
 - **U34: Startup mode.** `general.autonomy` sets the mode at start and accepts only `observe` or `assist`. The live mode is kept in `settings`.
 - **U35: Run folders.** Folders under `AS/brain/run/` are swept when the daemon starts. `AS/brain/run` and caches are excluded from Time Machine; the database and its backups are not.
 - **U36: Cache tiers in tools.md.** The pip cache is T2 (U4). cargo-xwin belongs to `pkg_cargo`. Protected reason codes use policy.md §2.2 names verbatim.
+
+## Round 3 (building M4)
+
+- **U37: The Swift helper is shelved.** The owner decided on 2026-12-21. The admin prompts that matter (SecurityAgent) can't be answered by any helper, so `Commander.app` adds little for its TCC cost. M5 and UI-04 are out of v1.
+  - `commanderd` quits apps with `NSRunningApplication terminate` and `forceTerminate` through cgo.
+  - It moves files to the Trash with `NSFileManager trashItemAtURL`.
+  - Thermal state and running apps already come from `commanderd`.
+  - Tools that needed the helper (`screenshot`, `ui_*`, `dialog_*`) are not registered.
+- **U38: One password endpoint.** policy.md §5.3 wins over dashboard.md §11.4. The admin password is sent only as the raw `application/octet-stream` body of `POST /api/approvals/{id}/sudo`, with `X-CSRF-Token`, `X-Card-Rev` and an optional `X-Items` header.
+  - It goes straight into a `secret.Buffer`.
+  - `POST /api/approvals/{id}` never takes a password.
+  - A privileged undo comes back as a new approval card and is approved the same way.
+- **U39: Notices are toasts.** The executor publishes owner notices as `toast` bus events: `{"id","level","text","action","notice":"<kind>",…ids}`.
+  - The dashboard renders them.
+  - Discord posts the warn and crit ones. A wrong admin password is the exception: it is shown on the approval's own Discord card ("n/3"), not as a separate line.
+- **U40: M4 storage.** Migration `0009_m4.sql` adds:
+  - `approval_items.display_json`, `reason` and `undo_of`;
+  - `approvals.answered_by`;
+  - `journal.proposer_json`, `reason`, `undo_of` and `display_json`.
+  
+  data.md §3.5 describes the tables before this migration.
+- **U41: Rolling byte limit.** The 20 GB rolling limit counts every deletion, dashboard approvals included (PL-10). This settles policy.md's open note 2 against data.md's `approver <> 'dashboard'` wording.
+- **U42: Rule triggers wait for M6.** Rule triggers are stored and validated in M4 but fire from M6. Gate rules (no trigger) apply now. `idle_hours_gte` never matches until a frontmost-app source exists (U37).
+- **U43: Replies to Discord answers.** Claude's follow-up to an approval answered in Discord is posted in `#mac-commander` (its turn id is `evt_…` with `event.via = "discord"`). Other daemon-event turns reply only in the dashboard.
+
+- **U44: Path lists ignore case.** APFS is case-insensitive, so the secrets, self and `.env` lists compare paths without regard to case. Without this, `~/Library/keychains` would get past a list that names `Keychains`, and a path that does not exist yet is refused on its name alone. Path resolution also gives every component, the last included, its on-disk case, so owner rules see the real spelling of an existing path. Unicode normalization (composed and decomposed forms) is not folded yet.
+- **U45: The 20 GB limit is checked again at answer time.** An answer from any channel except the dashboard recomputes the rolling total plus the item's impact, so the limit can't be split across cards.
+- **U46: Sudo must ask for a password.** Before a password is used, Commander runs `sudo -n -k -- /usr/bin/true`. If it succeeds, sudo needs no password on this Mac (NOPASSWD), so the typed password would prove nothing. Admin actions are then refused with a message that says so. A "not an admin" result expires after an hour instead of sticking. If the wrong-password counter can't be read or saved, admin actions count as locked. `quarantine_restore` checks the stored paths again before it moves anything back.
+- **U47: `brain.model` sets the default for routes.** A route with no `model` of its own uses `brain.model`. A route that sets `model` keeps it.
+- **U48: Stuck folder walks are abandoned.** A walk that overruns its deadline or a cancel by 2 s is left behind. This happens when a syscall blocks on a pending privacy prompt or a dead mount. Its C memory is freed when the syscall returns. Until then, new walks of the same root report it as unreadable. Shutdown no longer waits for such walks.
+- **U49: Exact storage rules pin items.** An "Always allow" for a category whose items must be named matches those `item_ids` only, never the rest of the category.
+- **U50: Local-only from the tailnet.** With `policy.local_only_loopback` on, an owner click from a tailnet session on a local-only item becomes a dashboard card that only a loopback session can approve.

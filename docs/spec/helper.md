@@ -1,6 +1,7 @@
 # Commander.app (the helper): packaging, TCC, protocol and operations
 
-> **Status:** Draft v0.1 · 2026-12-21
+> **Status:** **Shelved** 2026-12-21 (decisions.md U37). Kept for reference. Nothing here is built in v1. App quit, force quit and Trash moves are done by `commanderd` through cgo instead (SPEC §4.1).
+> Draft v0.1 · 2026-12-21
 > **Companion to:** [`../SPEC.md`](../SPEC.md). Refines §4.1, §6.6, §10.2 and the M0 spikes S2 and S3. SPEC.md wins if the two disagree, except where "Notes for the spec owner" (last section) says otherwise.
 > **Requirement IDs:** `HP-` process model · `RPC-` protocol · `DW-` dialog watcher · `SAFE-` acting safely · `SHOT-` screenshots · `MEM-` memory · `PKG-` packaging · `OPS-` install and operations. Master IDs (UI-, SEC-, NFR-, POL-) are cited where refined.
 

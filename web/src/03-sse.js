@@ -16,6 +16,8 @@ async function loadSnapshot() {
   if (s.metrics) { S.m = s.metrics; S.mAt = Date.now(); }
   S.protReady = s.protected_ready !== false;
   S.banner = s.banner || null;
+  S.pol = s.policy || {};
+  if (s.sudo && s.sudo.locked_until && new Date(s.sudo.locked_until) > nowMs()) S.privLock = s.sudo.locked_until;
   S.approvals = new Map((s.approvals || []).map(a => [a.approval_id, a]));
   S.incidents = new Map((s.incidents || []).map(i => [i.id, i]));
   for (const a of (s.activity || []).slice().reverse()) upsert(S.activity, a, 300);
@@ -66,6 +68,17 @@ function setApproval(a) {
   S.approvals.set(a.approval_id, a);
   emit("approval", a);
 }
+// "Approved in Discord" (SPEC 10.1): say so once when a card is answered elsewhere, and once
+// more with Undo when it finished and something can be undone.
+const NOTED = new Map();
+function noteElsewhere(old, a) {
+  const c = a.channels || {}, via = c.answered_via, id = a.approval_id, k = NOTED.get(id) || 0;
+  if (!via || via === "dashboard" || via === "web") return;
+  const who = (a.status === "denied" ? "Denied" : "Approved") + " in " + (VIA[via] || via) + (c.answered_at ? " at " + hm(c.answered_at) : "");
+  const u = ["done", "partial"].includes(a.status) ? undoable(a) : [];
+  if (k < 2 && u.length) { NOTED.set(id, 2); toast(who + ": " + a.title, { sticky: true, action: { label: "Undo", fn: () => u.forEach(i => undoAct(i.action_id)) } }); }
+  else if (k < 1 && old && old.status === "pending" && a.status !== "pending") { NOTED.set(id, 1); toast(who + ": " + a.title); }
+}
 const pendingList = () => [...S.approvals.values()].filter(a => a.status === "pending").sort((a, b) => new Date(a.created) - new Date(b.created));
 const EV = {
   hello(d) {
@@ -92,16 +105,25 @@ const EV = {
   approval(d) {
     const a = d.approval; if (!a) return;
     if (!a.approval_id) a.approval_id = d.approval_id;
-    const isNew = !S.approvals.has(a.approval_id);
+    const old = S.approvals.get(a.approval_id);
     setApproval(a);
-    if (d.kind === "created" && isNew && a.status === "pending") toast("1 approval needs you", { action: { label: "View", href: "#/overview" } });
-    if (a.status !== "pending") { const c = a.channels; if (c && c.answered_via && c.answered_via !== "web" && c.answered_via !== "dashboard") toast("Already " + a.status + " in " + c.answered_via + (c.answered_at ? " at " + hm(c.answered_at) : "")); }
+    if (d.kind === "created" && !old && a.status === "pending") toast("1 approval needs you", { action: { label: "View", href: "#/overview" } });
+    noteElsewhere(old, a);
   },
   incident(d) { if (d.incident) { S.incidents.set(d.incident.id, d.incident); if (["resolved", "dismissed"].includes(d.incident.state)) S.incidents.delete(d.incident.id); } emit("incident", d); },
   brain(d) { S.brain = d; if (d.state !== "thinking" && d.state !== "acting") S.stopping = false; emit("brain", d); },
   mode(d) { S.mode = d; emit("mode", d); },
-  toast(d) { toast(d.text, { level: d.level === "info" ? null : d.level, action: d.action && d.action.href ? d.action : null }); },
-  protected(d) { emit("protected", d); },
+  // Executor notices are toasts too (internal/actions/events.go): "notice" names the kind and
+  // the extra keys are ids. Undo runs here from journal_ids; other actions are links, and
+  // #/approvals/<id> opens that card on the overview.
+  toast(d) {
+    const a = d.action, id = d.approval_id, js = d.journal_ids || [];
+    if (d.notice === "approved_from_discord" && id) { if (NOTED.get(id) === 2) return; NOTED.set(id, 2); }
+    if (d.locked_until) { S.privLock = d.locked_until; renderBanners(); emit("lock"); }
+    const act = !a ? null : a.label === "Undo" && js.length ? { label: "Undo", fn: () => js.forEach(j => undoAct(j)) } : a.href ? a : null;
+    toast(d.text, { level: d.level === "info" ? null : d.level, sticky: !!d.notice && !!act, action: act });
+  },
+  protected(d) { if (!S.protReady && d.ready !== false) { S.protReady = true; emit("lock"); } emit("protected", d); },
   permissions(d) { emit("permissions", d); },
   auth() { emit("loggedout"); },
   resync() { resync(); },

@@ -72,6 +72,38 @@ func TestServerTokenLifecycle(t *testing.T) {
 	if err != nil || len(lt.Tools) != len(reg.Tools()) {
 		t.Fatalf("list %v %v", err, lt)
 	}
+	// The act tools are published, never readOnly, and destructive exactly for T2 (tools.md §1.1).
+	byName := map[string]*sdk.Tool{}
+	for _, tl := range lt.Tools {
+		byName[tl.Name] = tl
+	}
+	for _, name := range []string{"app_launch", "app_quit", "app_force_quit", "process_signal", "storage_clean", "files_trash",
+		"startup_disable", "startup_enable", "privileged_run", "propose_batch", "approval_status", "approval_cancel", "rule_propose", "protected_check"} {
+		tl := byName[name]
+		if tl == nil {
+			t.Fatalf("tool %s is not published", name)
+		}
+		rt, _ := reg.Lookup(name)
+		a := tl.Annotations
+		if a == nil {
+			t.Fatalf("%s: no annotations", name)
+		}
+		wantRO := name == "approval_status" || name == "protected_check"
+		if a.ReadOnlyHint != wantRO {
+			t.Errorf("%s: readOnlyHint %v", name, a.ReadOnlyHint)
+		}
+		if rt.Act {
+			wantDestructive := rt.Tier == "T2"
+			if a.DestructiveHint == nil || *a.DestructiveHint != wantDestructive {
+				t.Errorf("%s: destructiveHint %v, tier %s", name, a.DestructiveHint, rt.Tier)
+			}
+		}
+	}
+	for _, name := range []string{"app_force_quit", "process_signal", "files_trash", "privileged_run", "propose_batch"} {
+		if h := byName[name].Annotations.DestructiveHint; h == nil || !*h {
+			t.Errorf("%s: must be destructive", name)
+		}
+	}
 	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "system_snapshot", Arguments: map[string]any{"sections": []string{"mode"}}})
 	if err != nil || res.IsError || !strings.Contains(res.Content[0].(*sdk.TextContent).Text, `"audit_id":"aud_`) {
 		t.Fatalf("call %v %+v", err, res)

@@ -15,9 +15,12 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"maccommander/internal/actions"
+	"maccommander/internal/actions/ops"
 	"maccommander/internal/app"
 	"maccommander/internal/brain"
 	"maccommander/internal/bus"
@@ -27,6 +30,7 @@ import (
 	"maccommander/internal/inventory"
 	"maccommander/internal/maint"
 	"maccommander/internal/paths"
+	"maccommander/internal/protected"
 	"maccommander/internal/state"
 	"maccommander/internal/storage"
 	"maccommander/internal/store"
@@ -119,10 +123,30 @@ func run(verbose bool) error {
 	}
 	d.Metrics, d.Inventory, d.Storage = sampler, inv, stor
 
+	// M4: the protected set, then the action I/O layer and the executor. The executor feeds
+	// approval results to the brain, which is built after it, so its event sink binds late.
+	prot, err := protected.New(d)
+	if err != nil {
+		return fmt.Errorf("protected: %w", err)
+	}
+	d.Protected = prot
+	opset, err := ops.New(d, ops.Options{})
+	if err != nil {
+		return fmt.Errorf("ops: %w", err)
+	}
+	events := &lateEvents{}
+	d.Events = events
+	acts, err := actions.New(d, opset, nil)
+	if err != nil {
+		return fmt.Errorf("actions: %w", err)
+	}
+	d.Actions = acts
+
 	br, err := brain.New(d)
 	if err != nil {
 		return fmt.Errorf("brain: %w", err)
 	}
+	events.bind(br)
 	srv, err := web.New(d, br)
 	if err != nil {
 		return fmt.Errorf("web: %w", err)
@@ -145,6 +169,8 @@ func run(verbose bool) error {
 	comps := []component{
 		{"collect", sampler.Run, true},
 		{"web", srv.Run, true},
+		{"protected", prot.Run, false},
+		{"actions", acts.Run, true},
 		{"brain", br.Run, false},
 		{"inventory", inv.Run, false},
 		{"storage", stor.Run, false},
@@ -317,4 +343,18 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// lateEvents forwards approval results to the brain once it exists (policy.md §4.7). Until
+// then, and if the brain is never built, events are dropped with ErrUnavailable; the
+// executor keeps the result in the journal either way.
+type lateEvents struct{ sink atomic.Pointer[app.EventSink] }
+
+func (l *lateEvents) bind(s app.EventSink) { l.sink.Store(&s) }
+
+func (l *lateEvents) DeliverEvent(ctx context.Context, sessionID, kind string, body any) error {
+	if p := l.sink.Load(); p != nil {
+		return (*p).DeliverEvent(ctx, sessionID, kind, body)
+	}
+	return app.ErrUnavailable
 }

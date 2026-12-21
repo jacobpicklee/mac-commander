@@ -44,6 +44,8 @@ type Tool struct {
 	Schema      json.RawMessage // published input schema, $refs inlined
 	Tier        string          // T0 | T1-read | T1 | T2
 	Sensitive   bool            // tools.md §0 flag: redactor on, audit keeps 2 KB
+	Act         bool            // proposes actions: goes through policy; its description must mention approval (TL-09)
+	Writes      bool            // changes Commander's own state (notebook, rules, approvals): never readOnly
 	Egress      bool
 	Cap         int // default result cap in bytes; 0 means DefaultCap
 	Enabled     func(*config.Config) bool
@@ -53,7 +55,9 @@ type Tool struct {
 }
 
 // ReadOnly reports whether the tool only observes (MCP readOnlyHint).
-func (t *Tool) ReadOnly() bool { return t.Tier == "T0" || t.Tier == "T1-read" }
+func (t *Tool) ReadOnly() bool {
+	return !t.Act && !t.Writes && (t.Tier == "T0" || t.Tier == "T1-read")
+}
 
 // Result is a handler's successful answer.
 type Result struct {
@@ -110,9 +114,14 @@ type RunState struct {
 	memWrites int
 	notifies  int
 	tainted   bool
-	cursors   map[string]*cursorEntry
-	curBytes  int
-	onCall    func(name string) // brain hook: counts tool calls for brain_runs
+	// Act-tool bookkeeping (tools.md §1.9, TL-03, TL-07).
+	proposals  int             // act-tool proposals this run (a batch counts once)
+	open       map[string]bool // approval ids this run proposed that may still be pending
+	statusSeen map[string]bool // approvals approval_status already answered as pending
+	refused    map[string]int  // near-identical refused calls, by fingerprint
+	cursors    map[string]*cursorEntry
+	curBytes   int
+	onCall     func(name string) // brain hook: counts tool calls for brain_runs
 }
 
 // NewRunState makes the state for one run.
@@ -257,7 +266,7 @@ func (r *Registry) Call(ctx context.Context, cc *RunState, name string, args jso
 
 	// Audit first, so the envelope can carry its id (tools.md §1.2, TL-17).
 	pre, _ := marshal(body)
-	auditID := r.writeAudit(ctx, t, name, cc, parsed, terr, pre, elapsed)
+	auditID := r.writeAudit(ctx, t, name, cc, parsed, terr, res, pre, elapsed)
 
 	meta := M{"audit_id": auditID, "elapsed_ms": elapsed.Milliseconds()}
 	if terr == nil {
@@ -538,7 +547,7 @@ func trimForMessage(s string) string {
 	}, s)
 }
 
-func (r *Registry) writeAudit(ctx context.Context, t *Tool, name string, cc *RunState, args M, terr *Error, envelope []byte, elapsed time.Duration) string {
+func (r *Registry) writeAudit(ctx context.Context, t *Tool, name string, cc *RunState, args M, terr *Error, res *Result, envelope []byte, elapsed time.Duration) string {
 	if r.audit == nil {
 		return ""
 	}
@@ -546,7 +555,13 @@ func (r *Registry) writeAudit(ctx context.Context, t *Tool, name string, cc *Run
 	if t != nil {
 		tier = t.Tier
 	}
-	outcome, reason := "allowed", ""
+	outcome, reason, approvalID := "allowed", "", ""
+	if terr == nil && res != nil {
+		if st, _ := res.Data["status"].(string); st == "pending_approval" {
+			outcome = "pending"
+			approvalID, _ = res.Data["approval_id"].(string)
+		}
+	}
 	if terr != nil {
 		switch terr.Kind {
 		case "refused":
@@ -586,7 +601,7 @@ func (r *Registry) writeAudit(ctx context.Context, t *Tool, name string, cc *Run
 	}
 	e, err := r.audit.Append(ctx, audit.Record{
 		Kind: "tool_call", Tier: tier, SessionID: cc.SessionID, RunID: cc.RunID, Proposer: "claude",
-		Channel: ch, Action: name, Outcome: outcome, Reason: reason, Params: params, Result: resJSON,
+		Channel: ch, Action: name, ApprovalID: approvalID, Outcome: outcome, Reason: reason, Params: params, Result: resJSON,
 	})
 	if err != nil {
 		r.d.Log.Error("audit append", "tool", name, "err", err)
@@ -610,6 +625,12 @@ func (r *Registry) publishActivity(cc *RunState, name, tier string, terr *Error,
 		}
 		summary = terr.Message
 	}
+	var approval any
+	if res != nil {
+		if id, _ := res.Data["approval_id"].(string); id != "" {
+			approval = id
+		}
+	}
 	var incident any
 	if cc.IncidentID != "" {
 		incident = cc.IncidentID
@@ -622,7 +643,7 @@ func (r *Registry) publishActivity(cc *RunState, name, tier string, terr *Error,
 		"id": id, "ts": r.d.Now().Format(time.RFC3339), "kind": "tool_call", "actor": "claude",
 		"title": name, "summary": summary, "status": status, "tier": tier,
 		"duration_ms": elapsed.Milliseconds(), "run_id": cc.RunID, "incident_id": incident,
-		"approval_id": nil, "audit_id": nilIfEmpty(auditID), "untrusted": untrusted, "has_detail": auditID != "",
+		"approval_id": approval, "audit_id": nilIfEmpty(auditID), "untrusted": untrusted, "has_detail": auditID != "",
 	}})
 }
 

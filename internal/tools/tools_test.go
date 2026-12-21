@@ -424,14 +424,14 @@ func TestRegistryShape(t *testing.T) {
 	names := []string{}
 	for _, tl := range e.r.Tools() {
 		names = append(names, tl.Name)
-		if len(tl.Description) > 300 || tl.Tier != "T0" {
+		if len(tl.Description) > 300 || (tl.Tier != "T0" && !tl.Act) {
 			t.Errorf("%s", tl.Name)
 		}
 		if !strings.Contains(string(tl.Schema), `"additionalProperties":false`) || strings.Contains(string(tl.Schema), "$ref") {
 			t.Errorf("%s schema", tl.Name)
 		}
 	}
-	want := "approval_status inventory_get memory_read memory_write metrics_history network_status notify_user process_inspect processes_top protected_check storage_overview storage_reclaimable system_snapshot"
+	want := "app_force_quit app_launch app_quit approval_cancel approval_status files_trash inventory_get memory_read memory_write metrics_history network_status notify_user privileged_run process_inspect process_signal processes_top propose_batch protected_check rule_propose startup_disable startup_enable storage_clean storage_overview storage_reclaimable system_snapshot"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("%v", names)
 	}

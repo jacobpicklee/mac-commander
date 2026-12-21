@@ -697,13 +697,19 @@ func TestReadEndpoints(t *testing.T) {
 		t.Fatalf("step floor for 90d: %s", w.Body)
 	}
 
-	for _, p := range []string{"/api/brain", "/api/discord", "/api/activity", "/api/approvals", "/api/incidents", "/api/mode"} {
+	for _, p := range []string{"/api/brain", "/api/discord", "/api/activity", "/api/incidents", "/api/mode", "/api/audit"} {
 		if w := c.req("GET", p, nil); w.Code != 200 {
 			t.Fatalf("%s: %d %s", p, w.Code, w.Body)
 		}
 	}
-	if w := c.req("GET", "/api/approvals", nil); w.Body.String() != "{\"items\":[],\"next\":null}\n" {
-		t.Fatalf("approvals shape: %q", w.Body)
+	// M4 routes without d.Actions / d.Protected
+	for _, p := range []string{"/api/approvals", "/api/rules", "/api/protected"} {
+		if w := c.req("GET", p, nil); w.Code != 503 || errCode(t, w) != "unavailable" {
+			t.Fatalf("%s without provider: %d %s", p, w.Code, w.Body)
+		}
+	}
+	if w := c.req("GET", "/api/snapshot", nil); !strings.Contains(w.Body.String(), `"approvals":[]`) || !strings.Contains(w.Body.String(), `"protected_ready":false`) {
+		t.Fatalf("snapshot without actions: %s", w.Body)
 	}
 	// inventory/storage without providers
 	if w := c.req("GET", "/api/inventory/startup", nil); w.Code != 503 {

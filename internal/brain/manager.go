@@ -57,11 +57,25 @@ type turnReq struct {
 	text    string
 	at      time.Time
 	runID   string // the run id Send returned
+
+	// A turn made of daemon events has no owner message (events.go): isEvent, the
+	// <commander_event> elements, their kinds and the channel the owner answered from.
+	isEvent bool
+	events  []string
+	evKinds []string
+	via     string
 }
 
-// turnFields are the routing fields every event of t's reply carries.
+// turnFields are the routing fields every event of t's reply carries. A reply to a turn
+// made of events has no owner message to answer: reply_to is null and "event" says what
+// started it and where the owner answered from.
 func (t *turnReq) turnFields(v map[string]any) map[string]any {
 	v["turn_id"] = t.turnID
+	if t.isEvent {
+		v["reply_to"] = nil
+		v["event"] = map[string]any{"kinds": t.evKinds, "via": nzs(t.via)}
+		return v
+	}
 	v["reply_to"] = t.msgID
 	return v
 }
@@ -114,6 +128,10 @@ type Manager struct {
 	windows   state.Brain
 	rssMB     int
 
+	evMu    sync.Mutex    // stored daemon events (events.go)
+	chatEvN int           // events stored for the chat session
+	evWake  chan struct{} // DeliverEvent: the loop should look at the store
+
 	// Owned by the loop goroutine.
 	p          *proc
 	pending    []turnReq
@@ -147,6 +165,7 @@ func New(d app.Deps) (*Manager, error) {
 		stopCh:    make(chan string, 4),
 		newCh:     make(chan chan error),
 		wroteUser: map[string]bool{},
+		evWake:    make(chan struct{}, 1),
 	}
 	m.windows.State = "idle"
 	return m, nil
@@ -297,6 +316,10 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.setDegraded("not_found", "Claude Code is not installed or brain.claude_path is wrong", 10*time.Minute)
 	}
 	m.paused = app.Paused(m.d)
+	m.evMu.Lock()
+	m.chatEvN = len(m.readEventsLocked(ctx, m.ChatSessionID()))
+	m.evMu.Unlock()
+	m.pump(ctx) // events stored before a restart
 	m.publish()
 
 	modeSub, _, _ := m.d.Bus.Subscribe(8, 0, func(t string) bool { return t == "mode" })
@@ -324,6 +347,8 @@ func (m *Manager) Run(ctx context.Context) error {
 				continue
 			}
 			m.pending = append(m.pending, t)
+			m.pump(ctx)
+		case <-m.evWake:
 			m.pump(ctx)
 		case by := <-m.stopCh:
 			m.stop(ctx, by, "stop")
@@ -448,6 +473,7 @@ func (m *Manager) shutdown() {
 
 // pump starts the next queued turn when it can.
 func (m *Manager) pump(ctx context.Context) {
+	m.flushEvents(ctx)
 	if m.paused || len(m.pending) == 0 {
 		m.publish()
 		return
@@ -468,7 +494,9 @@ func (m *Manager) pump(ctx context.Context) {
 		}
 		next := m.pending[0]
 		m.pending = m.pending[1:]
-		m.unqueue()
+		if !next.isEvent {
+			m.unqueue()
+		}
 		m.startTurn(ctx, next)
 	}
 	m.publish()
@@ -477,6 +505,10 @@ func (m *Manager) pump(ctx context.Context) {
 // answerQueued tells the owner at once that queued messages cannot run (brain.md §4.3).
 func (m *Manager) answerQueued(ctx context.Context, d *degraded) {
 	for _, t := range m.pending {
+		if t.isEvent { // a fact, not a question: kept for when Claude is back
+			m.restoreEventTurn(ctx, t)
+			continue
+		}
 		m.unqueue()
 		text := "Claude is unavailable: " + d.text + "."
 		if !d.until.IsZero() {
@@ -494,13 +526,23 @@ const (
 )
 
 // dropPending ends every queued owner message without running it (Stop, Pause): each
-// gets a short system note and a chat.done with status "stopped".
-func (m *Manager) dropPending(ctx context.Context, note string) {
+// gets a short system note and a chat.done with status "stopped". Queued events are facts,
+// not requests: Stop leaves them queued (keepEvents), Pause stores them for after Resume.
+func (m *Manager) dropPending(ctx context.Context, note string, keepEvents bool) {
+	keep := m.pending[:0:0]
 	for _, t := range m.pending {
+		if t.isEvent {
+			if keepEvents {
+				keep = append(keep, t)
+			} else {
+				m.restoreEventTurn(ctx, t)
+			}
+			continue
+		}
 		m.unqueue()
 		m.failTurn(ctx, t, "stopped", note)
 	}
-	m.pending = m.pending[:0]
+	m.pending = keep
 }
 
 // failTurn answers a queued owner message that never reached Claude: a system message,
@@ -594,6 +636,10 @@ func (m *Manager) spawn(ctx context.Context) {
 	now := m.d.Now()
 	p := &proc{runID: runID, sessionID: sid, resume: resume, started: now, cumBase: cumBase, cum: cumBase,
 		events: make(chan msg, 64), exited: make(chan struct{}), stderr: &tail{}, caps: map[string]bool{}}
+	p.trigger = "owner_message"
+	if len(m.pending) > 0 && m.pending[0].isEvent {
+		p.trigger = "approval_result"
+	}
 	p.rs = tools.NewRunState(runID, sid, "chat", true, m.d.State.Mode().Mode)
 	p.runDir = filepath.Join(m.d.Paths.BrainRun, runID)
 	if err := os.MkdirAll(p.runDir, 0o700); err != nil {
@@ -739,6 +785,10 @@ func (m *Manager) spawnFailed(ctx context.Context, p *proc, why string) {
 	m.curRunID = ""
 	m.mu.Unlock()
 	for _, t := range m.pending {
+		if t.isEvent {
+			m.restoreEventTurn(ctx, t)
+			continue
+		}
 		m.unqueue()
 		m.failTurn(ctx, t, "failed", "Claude could not start: "+why)
 	}
@@ -761,9 +811,15 @@ func (m *Manager) startTurn(ctx context.Context, t turnReq) {
 	m.turn = at
 	stopTimer(&m.idleT)
 	p.rs.SetChannel(t.channel)
-	p.rs.SetStopped(false)
+	var carried []storedEvent
+	if !t.isEvent {
+		// An owner message starts the turn: it carries what was stored for this session, and
+		// only it lifts a Stop (U10).
+		p.rs.SetStopped(false)
+		carried = m.takeEvents(ctx, p.sessionID)
+	}
 	m.wroteUser[p.sessionID] = true
-	if err := p.write(encodeUser(at.uuid, ownerEnvelope(t.channel, t.text, t.at))); err != nil {
+	if err := p.write(encodeUser(at.uuid, turnText(t, carried))); err != nil {
 		m.d.Log.Warn("brain: write user turn", "err", err)
 	}
 	m.runState(ctx, p, stRunning)
@@ -1230,7 +1286,7 @@ func (m *Manager) closeSessionAndNotify(ctx context.Context, reason, notice stri
 // then SIGKILL 3 s later. reason is stop | pause | wall_clock | rss_hard.
 func (m *Manager) stop(ctx context.Context, by, reason string) {
 	if reason == "stop" {
-		m.dropPending(ctx, stoppedNote) // queued messages are dropped too (cancel_queued)
+		m.dropPending(ctx, stoppedNote, true) // queued messages are dropped too (cancel_queued)
 	}
 	p, t := m.p, m.turn
 	if p == nil || t == nil || t.stopping {
@@ -1408,7 +1464,7 @@ func (m *Manager) onMode(ctx context.Context, data json.RawMessage) {
 	if paused {
 		// Queued messages are dropped as Stop drops them; kept, they would run on Resume,
 		// maybe hours later.
-		m.dropPending(ctx, pausedNote)
+		m.dropPending(ctx, pausedNote, false)
 		if m.turn != nil {
 			m.stop(ctx, "pause", "pause")
 		} else if m.p != nil {

@@ -41,6 +41,11 @@ type Deps struct {
 	Metrics   MetricsSource
 	Inventory InventorySource
 	Storage   StorageSource
+
+	// M4. Set by main after internal/protected and internal/actions are built.
+	Protected ProtectedSource
+	Actions   Actions
+	Events    EventSink // the brain manager; may be nil until it starts
 }
 
 // Series is a metric history: values at T0, T0+Step, …; nil marks a gap (dashboard.md §11.1).

@@ -93,6 +93,35 @@ func (r *replier) unregister(turnID string) {
 	r.mu.Unlock()
 }
 
+// evRef is the "event" object on replies to a turn made of daemon events (brain events.go).
+type evRef struct {
+	Via string `json:"via"`
+}
+
+// lookupOrAdopt is lookup, plus: a reply to a daemon-event turn ("evt_…", such as an
+// approval result) whose approval was answered in Discord is posted in #mac-commander, so
+// Claude's follow-up lands where the owner answered (policy.md §4.7).
+func (r *replier) lookupOrAdopt(turnID string, ev *evRef) (pendingTurn, bool) {
+	if p, ok := r.lookup(turnID); ok {
+		return p, true
+	}
+	if ev == nil || ev.Via != "discord" || !strings.HasPrefix(turnID, "evt_") {
+		return pendingTurn{}, false
+	}
+	ch := r.b.channel()
+	if ch == "" {
+		return pendingTurn{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.turns) >= maxPending {
+		return pendingTurn{}, false
+	}
+	p := &pendingTurn{channel: ch, at: time.Now()}
+	r.turns[turnID] = p
+	return *p, true
+}
+
 func (r *replier) lookup(turnID string) (pendingTurn, bool) {
 	if turnID == "" {
 		return pendingTurn{}, false
@@ -158,6 +187,7 @@ func (r *replier) onEvent(ctx context.Context, ev bus.Event) {
 			Role   string `json:"role"`
 			Text   string `json:"text"`
 			TurnID string `json:"turn_id"`
+			Event  *evRef `json:"event"`
 		}
 		if json.Unmarshal(ev.Data, &m) != nil || (m.Role != "assistant" && m.Role != "system") {
 			return
@@ -170,7 +200,7 @@ func (r *replier) onEvent(ctx context.Context, ev bus.Event) {
 			}
 			return
 		}
-		p, ok := r.lookup(m.TurnID)
+		p, ok := r.lookupOrAdopt(m.TurnID, m.Event)
 		if !ok {
 			return // another channel's turn, or a note that answers no turn
 		}
@@ -182,13 +212,14 @@ func (r *replier) onEvent(ctx context.Context, ev bus.Event) {
 			ID     string `json:"id"`
 			Text   string `json:"text"`
 			TurnID string `json:"turn_id"`
+			Event  *evRef `json:"event"`
 		}
 		if json.Unmarshal(ev.Data, &d) != nil {
 			return
 		}
 		s, ok := r.streams[d.ID]
 		if !ok {
-			p, mine := r.lookup(d.TurnID)
+			p, mine := r.lookupOrAdopt(d.TurnID, d.Event)
 			if !mine {
 				return
 			}

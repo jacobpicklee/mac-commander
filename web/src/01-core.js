@@ -79,7 +79,7 @@ const S = {
   brain: { state: "unavailable" }, mode: { mode: "assist" }, approvals: new Map(),
   incidents: new Map(), activity: [], chat: [], chatLoaded: false, chatNext: null,
   conn: "connecting", page: "overview", sid: null, boot: null, ver: null, lastId: 0,
-  settings: null, headline: null, banner: null, protReady: true, procsLimit: 25,
+  settings: null, headline: null, banner: null, protReady: true, procsLimit: 25, pol: {},
 };
 const nowMs = () => Date.now() + S.offset;
 const L = {};

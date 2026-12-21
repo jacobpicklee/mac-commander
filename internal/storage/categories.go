@@ -58,10 +58,22 @@ var sensitiveNames = map[string]bool{
 	"com.agilebits.onepassword4": true, "2BUA8C4S2C.com.1password": true, "Mobile Documents": true, "CloudStorage": true,
 }
 
+// sensitiveFolded is sensitiveNames lower-cased: APFS and HFS+ volumes are normally
+// case-insensitive, so "keychains" names the Keychains folder.
+var sensitiveFolded = func() map[string]bool {
+	m := make(map[string]bool, len(sensitiveNames))
+	for k := range sensitiveNames {
+		m[strings.ToLower(k)] = true
+	}
+	return m
+}()
+
 // Sensitive reports whether any component of p is on the denylist, or p holds an env file.
+// Components are compared case-insensitively.
 func Sensitive(p string) bool {
 	for _, c := range strings.Split(filepath.Clean(p), string(filepath.Separator)) {
-		if sensitiveNames[c] || strings.HasPrefix(c, ".env") {
+		c = strings.ToLower(c)
+		if sensitiveFolded[c] || strings.HasPrefix(c, ".env") {
 			return true
 		}
 	}
@@ -76,4 +88,19 @@ func skips(home string) []string {
 		filepath.Join(lib, "Application Support", "1Password"), filepath.Join(lib, "Application Support", "Bitwarden"),
 		filepath.Join(lib, "Application Support", "Google", "Chrome"), filepath.Join(lib, "Application Support", "Firefox", "Profiles"),
 		filepath.Join(lib, "Application Support", "BraveSoftware"), filepath.Join(lib, "Group Containers", "2BUA8C4S2C.com.1password")}
+}
+
+// CategoryClass is a category's static policy class, for the policy engine's Env.
+type CategoryClass struct {
+	Tier string // "T1" | "T2" | "" (report only: storage_clean refuses it)
+	Gate bool   // language or build cache: refused while a protected build runs
+}
+
+// CategoryClasses returns every category id with its tier and gate flag (observe.md §7.1).
+func CategoryClasses() map[string]CategoryClass {
+	m := make(map[string]CategoryClass, len(categories))
+	for _, c := range categories {
+		m[c.ID] = CategoryClass{Tier: c.Tier, Gate: c.Gate}
+	}
+	return m
 }

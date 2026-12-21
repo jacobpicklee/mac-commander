@@ -23,10 +23,18 @@ mkdir -p "$NEW/Contents/MacOS"
 sed "s|@VERSION@|$VERSION|g" "$HERE/commanderd-Info.plist" > "$NEW/Contents/Info.plist"
 cp "$BIN" "$NEW/Contents/MacOS/commanderd"
 chmod 755 "$NEW/Contents/MacOS/commanderd"
-# SEC-01: a stable self-signed identity comes in M0 (D10). Until then the bundle is
-# signed ad hoc, which is enough for a LaunchAgent but resets TCC grants on each build.
-IDENTITY=${MC_SIGN_IDENTITY:--}
-codesign --force --sign "$IDENTITY" --identifier com.maccommander.commanderd "$NEW" >/dev/null
+# SEC-01 / D10: sign with the stable self-signed identity from packaging/cert.sh (`make cert`),
+# so the designated requirement survives rebuilds and macOS keeps grants such as Full Disk
+# Access. MC_SIGN_IDENTITY overrides it ("-" signs ad hoc, which resets grants on each build).
+SIGN_KC="$HOME/Library/Keychains/maccommander-signing.keychain-db"
+if [ -n "${MC_SIGN_IDENTITY:-}" ]; then
+  codesign --force --sign "$MC_SIGN_IDENTITY" --identifier com.maccommander.commanderd "$NEW" >/dev/null
+elif H=$("$HERE/cert.sh" --hash 2>/dev/null) && "$HERE/cert.sh" --unlock; then
+  codesign --force --keychain "$SIGN_KC" --sign "$H" --identifier com.maccommander.commanderd "$NEW" >/dev/null
+else
+  echo "install: no signing identity (run 'make cert'); signing ad hoc, so grants reset on each build" >&2
+  codesign --force --sign - --identifier com.maccommander.commanderd "$NEW" >/dev/null
+fi
 
 launchctl bootout "gui/$UID_/$LABEL" 2>/dev/null || true
 rm -rf "$PREFIX/commanderd.app"

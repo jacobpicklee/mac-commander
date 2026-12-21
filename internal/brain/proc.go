@@ -34,6 +34,7 @@ type proc struct {
 	sessionID string
 	runDir    string
 	resume    bool
+	trigger   string // brain_runs.trigger: owner_message | approval_result
 	started   time.Time
 	rs        *tools.RunState
 	tokenHash [32]byte

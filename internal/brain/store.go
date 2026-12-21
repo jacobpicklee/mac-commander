@@ -44,6 +44,7 @@ func (m *Manager) rotateChatSession(ctx context.Context, closeReason string) (st
 	old := m.sessionID
 	m.mu.Unlock()
 	if old != "" && closeReason != "" {
+		m.forgetEvents(ctx, old)
 		_, _ = m.d.DB.W.ExecContext(ctx, `UPDATE brain_sessions SET state = 'closed', closed_at = ?, close_reason = ? WHERE id = ?`,
 			now, closeReason, old)
 	}
@@ -95,8 +96,8 @@ func (m *Manager) saveSessionUsage(ctx context.Context, sid string, cum usageTot
 
 func (m *Manager) insertRun(ctx context.Context, p *proc, model, effort string) error {
 	_, err := m.d.DB.W.ExecContext(ctx, `INSERT INTO brain_runs(id, session_id, backend, trigger, priority, unattended, model, effort,
-		state, started_at, mcp_token_sha256) VALUES(?, ?, 'cli', 'owner_message', 1, 0, ?, ?, ?, ?, ?)`,
-		p.runID, p.sessionID, model, effort, stSpawning, p.started.UnixMilli(), p.tokenHash[:])
+		state, started_at, mcp_token_sha256) VALUES(?, ?, 'cli', ?, 1, 0, ?, ?, ?, ?, ?)`,
+		p.runID, p.sessionID, p.trigger, model, effort, stSpawning, p.started.UnixMilli(), p.tokenHash[:])
 	return err
 }
 

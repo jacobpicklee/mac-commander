@@ -1,9 +1,17 @@
 
 /* ------------------------------------------------------------ storage, inventory */
 const tierTag = t => h("span", { class: "tag", text: t });
-async function actionResult(r, done) {
-  if (r && r.status === "pending_approval" && r.approval) { setApproval(r.approval); toast("Approval needed: " + r.approval.title, { action: { label: "Review", href: "#/overview" } }); }
-  else toast(done || "Done", { level: "ok" });
+// An owner click's result (dashboard.md 11.4): it ran, is running, or became a card.
+function actionResult(r, done) {
+  if (r && r.status === "pending_approval" && r.approval) { setApproval(r.approval); cstate(r.approval.approval_id).open = true; toast("Approval needed: " + r.approval.title, { action: { label: "Review", href: "#/overview" } }); }
+  else if (r && r.status === "partial") toast("Partly done. See Audit.", { level: "warn", action: { label: "Audit", href: "#/audit" } });
+  else toast(r && r.status === "running" ? "Started" : done || "Done", { level: "ok" });
+}
+function actionErr(e) {
+  const ap = apOf(e), rf = e.detail && e.detail.refusal, rid = !ap && e.data && e.data.result && e.data.result.approval_id;
+  if (ap) { setApproval(ap); cstate(ap.approval_id).open = true; }
+  if (rid) openAp(rid);
+  toast(e.status === 404 ? "That process has already exited." : e.code === "protected" ? (rf && rf.message || "Protected: refused by policy.") + ((ap || rid) && rf && rf.overridable ? " Override from the card." : "") : errMsg(e), { level: "warn", action: ap || rid ? { label: "View", href: "#/overview" } : null });
 }
 ROUTES.storage = (root, ctx) => {
   const box = h("div", { class: "live col" });
@@ -42,12 +50,12 @@ ROUTES.storage = (root, ctx) => {
         const ok = await modal("Clean " + ids.length + " categor" + (ids.length > 1 ? "ies" : "y") + "?", [
           muted("Preview only so far. Nothing has been removed."),
           h("div", { class: "twrap" }, h("table", {}, h("tbody", {}, (pv.groups || []).map(g => h("tr", {}, h("td", { text: g.id + (g.paths && g.paths[0] ? " · " + g.paths[0] : "") }), h("td", { class: "num", text: fb(g.bytes) }), h("td", {}, tierTag(g.tier))))))),
-          h("p", { class: "num", text: "Total " + fb(pv.total_bytes) }), (pv.refused || []).length ? h("p", { class: "s-warn", text: "Refused: " + (pv.refused || []).map(x => typeof x === "string" ? x : x.id || x.reason).join(", ") }) : null,
+          h("p", { class: "num", text: "Total " + fb(pv.total_bytes) }), (pv.refused || []).length ? h("p", { class: "s-warn", text: "Refused: " + (pv.refused || []).map(x => typeof x === "string" ? x : x.message || x.reason_code || x.item_id || x.id || x.reason).join(", ") }) : null,
         ], [{ t: "Cancel", v: false }, { t: "Clean " + fb(pv.total_bytes), v: true, primary: true }]);
         if (ok !== true) return;
-        const r = await post("/api/storage/clean", { category_ids: ids, dry_run: false });
+        const r = await post("/api/storage/clean", { category_ids: ids, dry_run: false, confirmed: true });
         actionResult(r, "Cleaning started"); setTimeout(run, 1500);
-      } catch (e) { bad(e, 1); }
+      } catch (e) { actionErr(e); }
     }
     const q = d.quarantine;
     if (q) b.append(h("section", { class: "sec" }, H2("Quarantine"), h("p", { text: fb(q.bytes) + " in " + (q.batches || 0) + " batches · never purged automatically." }), q.notice ? h("p", { class: "s-warn", text: "Quarantine holds " + fb(q.bytes) + ". Review and purge what you no longer need." }) : null));

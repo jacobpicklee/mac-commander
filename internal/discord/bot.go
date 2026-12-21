@@ -64,6 +64,7 @@ type Bot struct {
 	ixSem   chan struct{}
 	rep     *replier
 	nt      *notifier
+	am      *approvalMgr
 	typing  atomic.Bool
 	ixWG    sync.WaitGroup // interaction handlers
 	failure atomic.Pointer[FatalError]
@@ -83,6 +84,7 @@ func New(d app.Deps, brain app.Brain) (*Bot, error) {
 	}
 	b.rep = newReplier(b)
 	b.nt = newNotifier(b)
+	b.am = newApprovalMgr(b)
 	return b, nil
 }
 
@@ -184,6 +186,7 @@ func (b *Bot) runSession(ctx context.Context, tok []byte) {
 	spawn(b.bootLoop)
 	spawn(b.rep.run)
 	spawn(b.nt.run)
+	spawn(b.am.run)
 
 	err := b.gw.Run(sctx)
 	if fe, ok := err.(*FatalError); ok {

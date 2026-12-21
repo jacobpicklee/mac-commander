@@ -50,8 +50,14 @@ func (b *Bot) handleInteraction(ctx context.Context, ix *Interaction) {
 	case 3:
 		b.handleComponent(ctx, ix)
 	case 4:
+		if ix.Data.Name == "clean" {
+			b.autocompleteClean(ctx, ix)
+			return
+		}
 		b.respond(ctx, ix, interactionResponse{Type: respAutocomplete, Data: map[string]any{"choices": []any{}}})
-	default: // modal submit and anything newer
+	case 5:
+		b.handleModalSubmit(ctx, ix)
+	default: // anything newer
 		b.respondMsg(ctx, ix, notYet, true)
 	}
 }
@@ -150,7 +156,9 @@ func (b *Bot) handleCommand(ctx context.Context, ix *Interaction, inThread bool)
 			return
 		}
 		b.respondMsg(ctx, ix, notYet, true)
-	default: // storage, incidents, diagnose, clean
+	case "clean":
+		b.cmdClean(ctx, ix)
+	default: // storage, incidents, diagnose
 		b.respondMsg(ctx, ix, notYet, true)
 	}
 }
@@ -221,7 +229,11 @@ func (b *Bot) statusEmbed() Embed {
 }
 
 func (b *Bot) cmdStatus(ctx context.Context, ix *Interaction) {
-	m := OutMessage{Embeds: []Embed{b.statusEmbed()}, Flags: flagEphemeral, AllowedMentions: noMentions()}
+	em := b.statusEmbed()
+	if p := b.pendingSummary(ctx); p != "" {
+		em.Fields = append(em.Fields, Field{Name: "Pending approvals", Value: p})
+	}
+	m := OutMessage{Embeds: []Embed{em}, Flags: flagEphemeral, AllowedMentions: noMentions()}
 	b.respondOut(ctx, ix, respMessage, m)
 }
 
@@ -366,7 +378,7 @@ func (b *Bot) cmdMode(ctx context.Context, ix *Interaction) {
 	b.respondMsg(ctx, ix, s, true)
 }
 
-// ---- components (cards are M4; only the resume confirm exists now) -----------------------
+// ---- components: the resume confirm here, approval cards in approval_ix.go ----------------
 
 func (b *Bot) handleComponent(ctx context.Context, ix *Interaction) {
 	cid, err := ParseCustomID(ix.Data.CustomID)
@@ -393,7 +405,11 @@ func (b *Bot) handleComponent(ctx context.Context, ix *Interaction) {
 		}
 		return
 	}
-	// Approval, dialog, incident and digest cards arrive in M4.
+	if cid.Kind == KindApproval || cid.Kind == KindBatch {
+		b.handleApprovalComponent(ctx, ix, cid)
+		return
+	}
+	// Dialog, incident and digest cards arrive later.
 	b.respondMsg(ctx, ix, notYet, true)
 }
 

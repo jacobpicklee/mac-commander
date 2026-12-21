@@ -14,8 +14,10 @@ const MaxUntrustedChars = 512
 var (
 	ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]`)
 	// Applied to the serialized result. Whitespace may sit after "<", including JSON
-	// escapes of whitespace inside a string ("\n", "\t", "\r").
-	reservedRe = regexp.MustCompile(`(?i)<((?:\s|\\[nrt])*/?(?:\s|\\[nrt])*(?:owner_message|commander_event))`)
+	// escapes of whitespace inside a string ("\n", "\t", "\r"). The "<" may also be a
+	// lookalike (fullwidth, small, angle quotation marks and brackets) or a numeric entity
+	// (PL-24, PI-37); "&lt;" needs no handling: it is already the escape.
+	reservedRe = regexp.MustCompile(`(?i)(?:<|＜|﹤|‹|〈|⟨|❮|˂|&#0*60;|&#x0*3c;)((?:\s|\\[nrt])*/?(?:\s|\\[nrt])*(?:owner_message|commander_event))`)
 	// Redactor for sensitive tools (tools.md §1.3).
 	sensitiveRe = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|authorization|bearer)\s*[=:]\s*\S+`),
@@ -23,8 +25,8 @@ var (
 	}
 )
 
-// EscapeReserved writes &lt; for the "<" of every reserved tag (BRN-11, U2). It runs on
-// the serialized result, so trusted and untrusted fields alike are covered.
+// EscapeReserved writes &lt; for the "<" of every reserved tag (BRN-11, U2, PL-24). It runs
+// on the serialized result, so trusted and untrusted fields alike are covered.
 func EscapeReserved(b []byte) []byte {
 	if !reservedRe.Match(b) {
 		return b
@@ -143,7 +145,7 @@ func trustedKey(k string) bool {
 	case "id", "kind", "state", "status", "tier", "action", "scope", "confidence", "unit", "severity",
 		"type", "proto", "energy", "pressure", "thermal", "source", "section", "category_id", "item_id",
 		"clean_tier", "confirm", "owner", "as_of", "ts", "t", "start", "level", "reason_code", "why",
-		"display_id", "mount", "denied", "format", "health":
+		"display_id", "mount", "denied", "format", "health", "overridable":
 		return true
 	case "bundle_id":
 		return false

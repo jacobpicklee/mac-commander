@@ -59,3 +59,20 @@ func TestDurationsAndSizes(t *testing.T) {
 		t.Error("negative size accepted")
 	}
 }
+
+func TestBrainModelIsRouteDefault(t *testing.T) {
+	c, _, err := Parse([]byte("[brain]\nmodel = \"sonnet\"\n[brain.routes.digest]\nmodel = \"haiku\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Brain.Routes["chat"].Model != "sonnet" || c.Brain.Routes["incident"].Model != "sonnet" || c.Brain.Routes["digest"].Model != "haiku" {
+		t.Fatalf("routes: %+v", c.Brain.Routes)
+	}
+	if c.Brain.Routes["chat"].Effort != "high" {
+		t.Fatalf("effort lost: %+v", c.Brain.Routes["chat"])
+	}
+	d, _, _ := Parse(nil)
+	if d.Brain.Routes["chat"].Model != "opus" {
+		t.Fatalf("default route model: %+v", d.Brain.Routes["chat"])
+	}
+}

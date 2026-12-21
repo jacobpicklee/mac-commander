@@ -321,6 +321,15 @@ func Parse(raw []byte) (*Config, []Warning, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("config.toml: %w", err)
 	}
+	// brain.model is the default for every route whose own model is not set (data.md §5.2).
+	if md.IsDefined("brain", "model") && c.Brain.Model != "" {
+		for name, r := range c.Brain.Routes {
+			if !md.IsDefined("brain", "routes", name, "model") {
+				r.Model = c.Brain.Model
+				c.Brain.Routes[name] = r
+			}
+		}
+	}
 	var warns []Warning
 	for _, k := range md.Undecoded() {
 		if len(k) > 0 && k[0] == "thresholds" {

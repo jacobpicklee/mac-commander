@@ -130,11 +130,16 @@ func (n *notifier) onIncident(ctx context.Context, data json.RawMessage) {
 
 func (n *notifier) onToast(ctx context.Context, data json.RawMessage) {
 	var t struct {
-		Level string `json:"level"`
-		Text  string `json:"text"`
+		Level      string `json:"level"`
+		Text       string `json:"text"`
+		Notice     string `json:"notice"`
+		ApprovalID string `json:"approval_id"`
 	}
 	if json.Unmarshal(data, &t) != nil || t.Text == "" {
 		return
+	}
+	if t.Notice == "sudo_wrong_password" && t.ApprovalID != "" {
+		return // shown on the approval's card instead (approvalMgr.onExecutorToast)
 	}
 	sev := normSev(t.Level)
 	if sev == "info" {

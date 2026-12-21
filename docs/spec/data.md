@@ -978,7 +978,7 @@ SPEC §12: *1-minute rollups 7 days · 15-minute rollups 90 days · incidents an
 | `general.quiet_hours` | string | `"23:00-08:00"` | `HH:MM-HH:MM`, may wrap midnight; `"off"` | hot | SPEC DSC-08 |
 | `brain.interactive_backend` | enum | `"cli"` | `cli`, `api` (`api` needs M7 and a key) | hot | SPEC §5 |
 | `brain.autonomous_backend` | enum | `"off"` | `off`, `api`, `cli` | hot, widening | SPEC §5.3, D1 |
-| `brain.model` | string | `"opus"` | CLI alias or full model id | spawn | SPEC §12 |
+| `brain.model` | string | `"opus"` | CLI alias or full model id. Also the model of any route whose own `model` is not set | spawn | SPEC §12 |
 | `brain.max_concurrent` | int | `1` | 1 to 2 | hot | SPEC BRN-01 |
 | `brain.idle_timeout` | duration | `"3m"` | `10s` to `60m` | hot | SPEC §5.2 |
 | `brain.max_turns` | int | `40` | 1 to 200 | spawn | SPEC BRN-02 |

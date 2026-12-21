@@ -132,17 +132,57 @@ done:
 	free(subs);
 }
 
-static int mc_walk(const char *path, int64_t deadline_ms, const char **skip, int nskip, volatile int *cancel,
-		int64_t *bytes, int64_t *files, int64_t *dirs, int64_t *newest, int *partial, int *denied) {
+// mc_job owns everything one walk touches, so Go can abandon a walk stuck in a syscall
+// (a pending privacy prompt, a dead network mount) and the last of the two holders frees it.
+typedef struct {
+	char *path;
+	char **skip;
+	int nskip;
+	int64_t deadline_ms;
+	volatile int cancel;
+	int refs;
+	int rc;
+	int64_t bytes, files, dirs, newest;
+	int partial, denied;
+} mc_job;
+
+static mc_job *mc_job_new(const char *path, int64_t deadline_ms, int nskip) {
+	mc_job *j = calloc(1, sizeof *j);
+	if (!j) return NULL;
+	j->path = strdup(path);
+	j->skip = nskip > 0 ? calloc(nskip, sizeof(char *)) : NULL;
+	if (!j->path || (nskip > 0 && !j->skip)) { free(j->path); free(j->skip); free(j); return NULL; }
+	j->nskip = nskip; j->deadline_ms = deadline_ms; j->refs = 2;
+	return j;
+}
+
+static void mc_job_skip(mc_job *j, int i, const char *s) { j->skip[i] = strdup(s); }
+
+static void mc_job_cancel(mc_job *j) { __atomic_store_n(&j->cancel, 1, __ATOMIC_SEQ_CST); }
+
+static void mc_job_release(mc_job *j) {
+	if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+	for (int i = 0; i < j->nskip; i++) free(j->skip[i]);
+	free(j->skip); free(j->path); free(j);
+}
+
+static volatile int mc_hang; // tests: park the walker as a stuck syscall would
+
+static void mc_set_hang(int v) { __atomic_store_n(&mc_hang, v, __ATOMIC_SEQ_CST); }
+
+static void mc_job_run(mc_job *j) {
+	while (__atomic_load_n(&mc_hang, __ATOMIC_SEQ_CST)) usleep(1000);
 	mcw w; memset(&w, 0, sizeof w);
-	w.deadline_ms = deadline_ms; w.skip = skip; w.nskip = nskip; w.cancel = cancel;
-	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
-	if (fd < 0) return errno;
-	mc_walk_fd(fd, path, &w, 0);
+	w.deadline_ms = j->deadline_ms; w.skip = (const char **)j->skip; w.cancel = &j->cancel;
+	for (int i = 0; i < j->nskip; i++) if (!j->skip[i]) { w.nskip = i; goto ready; }
+	w.nskip = j->nskip;
+ready:;
+	int fd = open(j->path, O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
+	if (fd < 0) { j->rc = errno; return; }
+	mc_walk_fd(fd, j->path, &w, 0);
 	close(fd);
 	free(w.seen);
-	*bytes = w.bytes; *files = w.files; *dirs = w.dirs; *newest = w.newest; *partial = w.partial; *denied = w.denied;
-	return 0;
+	j->bytes = w.bytes; j->files = w.files; j->dirs = w.dirs; j->newest = w.newest; j->partial = w.partial; j->denied = w.denied;
 }
 */
 import "C"
@@ -151,6 +191,7 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -197,54 +238,90 @@ func DirSize(ctx context.Context, path string, o WalkOpt) (WalkResult, error) {
 		}
 		return r, nil
 	}
+	if _, busy := stuck.Load(path); busy {
+		return WalkResult{Partial: true, Denied: 1}, nil
+	}
 	cp := C.CString(path)
-	defer C.free(unsafe.Pointer(cp))
-	var skip **C.char
-	n := len(o.Skip)
-	if n > 0 {
-		arr := C.malloc(C.size_t(n) * C.size_t(unsafe.Sizeof(uintptr(0))))
-		defer C.free(arr)
-		sl := unsafe.Slice((**C.char)(arr), n)
-		for i, s := range o.Skip {
-			sl[i] = C.CString(s)
-			defer C.free(unsafe.Pointer(sl[i]))
-		}
-		skip = (**C.char)(arr)
+	j := C.mc_job_new(cp, walkDeadline(o.Deadline), C.int(len(o.Skip)))
+	C.free(unsafe.Pointer(cp))
+	if j == nil {
+		return WalkResult{}, syscall.ENOMEM
 	}
-	cancel := (*C.int)(C.malloc(C.size_t(unsafe.Sizeof(C.int(0)))))
-	*cancel = 0
-	defer C.free(unsafe.Pointer(cancel))
-	var dl C.int64_t
+	for i, s := range o.Skip {
+		cs := C.CString(s)
+		C.mc_job_skip(j, C.int(i), cs)
+		C.free(unsafe.Pointer(cs))
+	}
+	fin := make(chan struct{})
+	go func() {
+		BackgroundThread() // exits locked: the thread is discarded (STO-05)
+		C.mc_job_run(j)
+		close(fin)
+		C.mc_job_release(j)
+	}()
+	var expire <-chan time.Time
 	if !o.Deadline.IsZero() {
-		dl = C.int64_t(o.Deadline.UnixMilli())
+		t := time.NewTimer(time.Until(o.Deadline) + stuckGrace)
+		defer t.Stop()
+		expire = t.C
 	}
-	done := make(chan struct{})
-	exited := make(chan struct{})
-	if ctx.Done() != nil {
-		go func() {
-			defer close(exited)
-			select {
-			case <-ctx.Done():
-				*cancel = 1
-			case <-done:
-			}
-		}()
-	} else {
-		close(exited)
+	select {
+	case <-fin:
+	case <-ctx.Done():
+		C.mc_job_cancel(j)
+		select {
+		case <-fin:
+		case <-time.After(stuckGrace):
+			abandon(path, fin, j)
+			return WalkResult{Partial: true}, ctx.Err()
+		}
+	case <-expire:
+		// Past the deadline and the walker has not checked in: it is blocked in a syscall.
+		C.mc_job_cancel(j)
+		abandon(path, fin, j)
+		return WalkResult{Partial: true, Denied: 1}, nil
 	}
-	var b, f, d, nw C.int64_t
-	var part, den C.int
-	rc := C.mc_walk(cp, dl, (**C.char)(unsafe.Pointer(skip)), C.int(n), (*C.int)(cancel), &b, &f, &d, &nw, &part, &den)
-	close(done)
-	<-exited // the watcher must be gone before the deferred free of cancel
-	if rc != 0 {
-		return WalkResult{}, syscall.Errno(rc)
+	defer C.mc_job_release(j)
+	if j.rc != 0 {
+		return WalkResult{}, syscall.Errno(j.rc)
 	}
-	r := WalkResult{Bytes: int64(b), Files: int64(f), Dirs: int64(d), Partial: part != 0, Denied: int(den)}
-	if nw > 0 {
-		r.Newest = time.Unix(int64(nw), 0)
+	r := WalkResult{Bytes: int64(j.bytes), Files: int64(j.files), Dirs: int64(j.dirs), Partial: j.partial != 0, Denied: int(j.denied)}
+	if j.newest > 0 {
+		r.Newest = time.Unix(int64(j.newest), 0)
 	}
 	return r, nil
+}
+
+// stuckGrace is how long a walk may overrun its deadline or a cancel before it is abandoned.
+var stuckGrace = 2 * time.Second
+
+// stuck holds the roots of abandoned walks until their syscall returns, so a later walk of
+// the same root does not park another thread behind the same prompt or mount.
+var stuck sync.Map
+
+func abandon(path string, fin <-chan struct{}, j *C.mc_job) {
+	stuck.Store(path, struct{}{})
+	go func() {
+		<-fin
+		stuck.Delete(path)
+	}()
+	C.mc_job_release(j)
+}
+
+// setHang makes new walks block until cleared, ignoring cancel and deadline (tests only).
+func setHang(on bool) {
+	v := C.int(0)
+	if on {
+		v = 1
+	}
+	C.mc_set_hang(v)
+}
+
+func walkDeadline(t time.Time) C.int64_t {
+	if t.IsZero() {
+		return 0
+	}
+	return C.int64_t(t.UnixMilli())
 }
 
 // InBackground runs fn on a fresh goroutine locked to a background-QoS thread and waits for
