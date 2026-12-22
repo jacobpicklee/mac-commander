@@ -3,7 +3,7 @@ VERSION ?= 0.1.0-dev
 LDFLAGS := -s -w -X maccommander/internal/app.Version=$(VERSION)
 BIN := bin
 
-.PHONY: all build test vet fmt dev clean cert install uninstall purge
+.PHONY: all build check test vet fmt dev clean cert install uninstall purge
 
 all: build
 
@@ -16,6 +16,12 @@ test:
 
 vet:
 	go vet ./...
+
+# Everything a change must pass.
+check:
+	@files=$$(gofmt -l cmd internal web); [ -z "$$files" ] || { echo "not formatted (run make fmt):" $$files >&2; exit 1; }
+	go vet ./...
+	go test ./...
 
 fmt:
 	gofmt -w cmd internal web

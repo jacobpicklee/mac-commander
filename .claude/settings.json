@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(make purge*)",
+      "Bash(make * purge*)",
+      "Bash(*uninstall.sh*--purge*)"
+    ]
+  }
+}
